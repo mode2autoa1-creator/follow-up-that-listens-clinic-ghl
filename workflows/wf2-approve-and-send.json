@@ -1,0 +1,551 @@
+{
+  "name": "Follow-Up · WF2 Approve and Send",
+  "nodes": [
+    {
+      "name": "Approve tag from GHL",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "follow-up-approve",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "GHL to n8n webhook secret"
+        }
+      }
+    },
+    {
+      "name": "Acknowledge GHL",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        224,
+        0
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{\"ok\":true}"
+      }
+    },
+    {
+      "name": "Get contact tasks",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        448,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ \"https://services.leadconnectorhq.com/contacts/\" + $(\"Approve tag from GHL\").first().json.body.contact_id + \"/tasks\" }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "GHL Private Integration"
+        }
+      }
+    },
+    {
+      "name": "Find draft and guard it",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const BOOKING_LINK = 'https://example.com/book-demo-clinic';\nconst FOOTER = '<br><br>--<br>Demo Clinic (fictional demo business). If you do not want these emails, reply STOP.';\nconst MEDICAL = /\\b(pain|symptom|diagnos|medication|dose|dosage|prescri|pregnan|allerg|side effect|treatment for)\\b|болит|боль|боляче|болить|біль|симптом|лекарств|таблетк|дозу|дозиров|беремен|вагітн|аллерг|алерг|ліки/i;\nfunction draftGuard(text) {\n  const t = String(text || '').trim();\n  const reasons = [];\n  if (!t) reasons.push('empty');\n  if (t.length > 600) reasons.push('too_long');\n  if (/[$\\u20ac\\u00a3]\\s?\\d|\\d+\\s?(usd|eur|dollars?)|\\d+\\s?%|discount|free of charge|guarantee/i.test(t)) reasons.push('price_or_promise');\n  const urls = t.match(/https?:\\/\\/\\S+/g) || [];\n  if (urls.some(u => !u.startsWith(BOOKING_LINK))) reasons.push('foreign_link');\n  if (MEDICAL.test(t)) reasons.push('medical_advice');\n  return { ok: reasons.length === 0, reasons };\n}\nconst id = $('Approve tag from GHL').first().json.body.contact_id;\nconst contact = $('Get contact').first().json.contact || {};\nconst tags = (contact.tags || []).map(t => String(t).toLowerCase());\nconst st = $getWorkflowStaticData('global'); st.sent = st.sent || {};\nconst open = ($input.first().json.tasks || []).filter(t => String(t.title || '').startsWith('Approve draft') && !t.completed);\nopen.sort((a, b) => String(b.dueDate || '').localeCompare(String(a.dueDate || '')));\nconst task = open[0];\nconst m = task && /DRAFT:\\n([\\s\\S]*?)\\n\\nSummary:/.exec(task.body || '');\nconst draft = m ? m[1].trim() : '';\nconst g = draftGuard(draft);\nlet reason = '';\nif (contact.dnd || tags.includes('f07_unsubscribed')) reason = 'contact opted out (DND)';\nelse if (!tags.includes('f07_need_approval')) reason = 'no draft is waiting for this contact (already sent or replaced by a newer reply)';\nelse if (!task) reason = 'no open draft task';\nelse if (st.sent[task.id]) reason = 'this draft was already sent';\nelse if (Date.now() - (Date.parse(task.dueDate || 0) - 86400000) > 72 * 3600000) reason = 'draft is older than 72 hours';\nelse if (!g.ok) reason = 'draft rejected by guard (' + g.reasons.join(',') + ')';\nif (reason) return [{ json: { send: false, contactId: id, reason } }];\nst.sent[task.id] = Date.now();\nreturn [{ json: { send: true, contactId: id, taskId: task.id, openIds: open.map(t => t.id), html: draft + FOOTER } }];\n"
+      }
+    },
+    {
+      "name": "Apply action in GHL",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        896,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "={{ $json.method }}",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "GHL Private Integration"
+        }
+      }
+    },
+    {
+      "name": "Get contact",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        336,
+        200
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'https://services.leadconnectorhq.com/contacts/' + $('Approve tag from GHL').first().json.body.contact_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "GHL Private Integration"
+        }
+      }
+    },
+    {
+      "name": "OK to send?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        896,
+        0
+      ],
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "leftValue": "={{ $json.send }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          }
+        }
+      }
+    },
+    {
+      "name": "Send approved email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1120,
+        -200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/conversations/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ type: 'Email', contactId: $json.contactId, subject: 'Re: your message to Demo Clinic', html: $json.html }) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "GHL Private Integration"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "name": "Build follow-up calls",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        -300
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const d = $('Find draft and guard it').first().json;\nconst c = '/contacts/' + d.contactId;\nconst GHL = 'https://services.leadconnectorhq.com';\nconst out = [];\nconst add = (method, path, body) => out.push({ json: { method, url: GHL + path, body } });\nfor (const t of d.openIds) add('PUT', c + '/tasks/' + t + '/completed', { completed: true });\nadd('POST', c + '/tags', { tags: ['f07_approved_sent'] });\nadd('DELETE', c + '/tags', { tags: ['f07_need_approval', 'f07_approve'] });\nadd('POST', c + '/notes', { body: 'Approved draft sent by a human via tag f07_approve.' });\nreturn out;\n"
+      }
+    },
+    {
+      "name": "Task: send failed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1344,
+        -100
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://services.leadconnectorhq.com/contacts/' + $('Find draft and guard it').first().json.contactId + '/tasks' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: 'Approved email was NOT sent: send it manually', body: 'The send request to GHL failed. The draft task is still open.', dueDate: new Date(Date.now() + 3600000).toISOString(), completed: false }) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "GHL Private Integration"
+        }
+      }
+    },
+    {
+      "name": "Stop: send failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1568,
+        -100
+      ],
+      "parameters": {
+        "errorMessage": "Approved email was not sent"
+      }
+    },
+    {
+      "name": "Build ignore calls",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        200
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const d = $input.first().json;\nconst c = '/contacts/' + d.contactId;\nconst GHL = 'https://services.leadconnectorhq.com';\nreturn [\n  { json: { method: 'POST', url: GHL + c + '/notes', body: { body: 'Approval ignored: ' + d.reason + '. No email sent.' } } },\n  { json: { method: 'DELETE', url: GHL + c + '/tags', body: { tags: ['f07_approve'] } } }\n];\n"
+      }
+    },
+    {
+      "name": "Check GHL results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const failed = $input.all().filter(i => i.json && i.json.error);\nif (failed.length) throw new Error('GHL follow-up calls failed: ' + failed.length);\nreturn [{ json: { ok: true } }];\n"
+      }
+    },
+    {
+      "name": "On workflow error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        600
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Format error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        600
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const e = $input.first().json; const ex = e.execution || {}; const wf = e.workflow || {};\nreturn [{ json: { timestamp: new Date().toISOString(), workflow: wf.name || '', node: String(ex.lastNodeExecuted || 'unknown'), message: String((ex.error && ex.error.message) || 'Unknown error').slice(0, 300), execution: String(ex.id || '') } }];\n"
+      }
+    },
+    {
+      "name": "Log error alert",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        448,
+        600
+      ],
+      "parameters": {
+        "authentication": "serviceAccount",
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_LOG_SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Errors"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {}
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Google Service Account account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Approve tag from GHL": {
+      "main": [
+        [
+          {
+            "node": "Acknowledge GHL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Acknowledge GHL": {
+      "main": [
+        [
+          {
+            "node": "Get contact",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get contact tasks": {
+      "main": [
+        [
+          {
+            "node": "Find draft and guard it",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find draft and guard it": {
+      "main": [
+        [
+          {
+            "node": "OK to send?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get contact": {
+      "main": [
+        [
+          {
+            "node": "Get contact tasks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OK to send?": {
+      "main": [
+        [
+          {
+            "node": "Send approved email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build ignore calls",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send approved email": {
+      "main": [
+        [
+          {
+            "node": "Build follow-up calls",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Task: send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Task: send failed": {
+      "main": [
+        [
+          {
+            "node": "Stop: send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build follow-up calls": {
+      "main": [
+        [
+          {
+            "node": "Apply action in GHL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build ignore calls": {
+      "main": [
+        [
+          {
+            "node": "Apply action in GHL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply action in GHL": {
+      "main": [
+        [
+          {
+            "node": "Check GHL results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "On workflow error": {
+      "main": [
+        [
+          {
+            "node": "Format error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format error": {
+      "main": [
+        [
+          {
+            "node": "Log error alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

@@ -1,0 +1,409 @@
+{
+  "name": "Follow-Up · WF3 Reactivation",
+  "nodes": [
+    {
+      "name": "Daily 09:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "Find contacts tagged f07_later",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        224,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/contacts/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ locationId: \"YOUR_LOCATION_ID\", pageLimit: 100, filters: [{ field: \"tags\", operator: \"contains\", value: [\"f07_later\"] }] }) }}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "GHL Private Integration"
+        }
+      }
+    },
+    {
+      "name": "Pick contacts that are due",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const FIELD_FOLLOW_UP = 'YOUR_FOLLOW_UP_DATE_CUSTOM_FIELD_ID';\nconst BOOKING_LINK = 'https://example.com/book-demo-clinic';\nconst FOOTER = '<br><br>--<br>Demo Clinic (fictional demo business). If you do not want these emails, reply STOP.';\nconst today = new Date().toISOString().slice(0, 10);\nconst out = [];\nfor (const c of ($input.first().json.contacts || [])) {\n  const tags = (c.tags || []).map(t => String(t).toLowerCase());\n  if (c.dnd || ['f07_unsubscribed', 'f07_contacted', 'f07_booked'].some(x => tags.includes(x))) continue;\n  const cf = (c.customFields || []).find(f => f.id === FIELD_FOLLOW_UP);\n  const date = cf && String(cf.value || '').slice(0, 10);\n  if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date || '') || date > today) continue;\n  const html = 'Hi ' + (c.firstName || 'there') + ', you asked us to get back to you around now. If you would still like an appointment at Demo Clinic, you can choose a time here: ' + BOOKING_LINK + FOOTER;\n  out.push({ json: { contactId: c.id, date, html } });\n}\nreturn out;\n"
+      }
+    },
+    {
+      "name": "Apply action in GHL",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        0
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "={{ $json.method }}",
+        "url": "={{ $json.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "GHL Private Integration"
+        }
+      }
+    },
+    {
+      "name": "Send follow-up email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        672,
+        200
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "https://services.leadconnectorhq.com/conversations/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ type: 'Email', contactId: $json.contactId, subject: 'Following up as promised', html: $json.html }) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "GHL Private Integration"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "name": "Build follow-up calls",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const GHL = 'https://services.leadconnectorhq.com';\nconst out = [];\nfor (let i = 0; i < $input.all().length; i++) {\n  const d = $('Pick contacts that are due').itemMatching(i).json;\n  const c = '/contacts/' + d.contactId;\n  const add = (method, path, body) => out.push({ json: { method, url: GHL + path, body } });\n  add('POST', c + '/tags', { tags: ['f07_reactivated'] });\n  add('DELETE', c + '/tags', { tags: ['f07_later'] });\n  add('POST', c + '/notes', { body: 'Reactivation email sent: promised follow-up date ' + d.date + ' reached.' });\n}\nreturn out;\n"
+      }
+    },
+    {
+      "name": "Task: send failed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        896,
+        400
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://services.leadconnectorhq.com/contacts/' + $('Pick contacts that are due').item.json.contactId + '/tasks' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 15000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ title: 'Promised follow-up email was NOT sent: contact manually', body: 'The send request to GHL failed. Tag f07_later is kept.', dueDate: new Date(Date.now() + 86400000).toISOString(), completed: false }) }}"
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "GHL Private Integration"
+        }
+      }
+    },
+    {
+      "name": "Stop: send failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        400
+      ],
+      "parameters": {
+        "errorMessage": "Promised follow-up email was not sent"
+      }
+    },
+    {
+      "name": "Check GHL results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const failed = $input.all().filter(i => i.json && i.json.error);\nif (failed.length) throw new Error('GHL follow-up calls failed: ' + failed.length);\nreturn [{ json: { ok: true } }];\n"
+      }
+    },
+    {
+      "name": "On workflow error",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        700
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Format error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        700
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const e = $input.first().json; const ex = e.execution || {}; const wf = e.workflow || {};\nreturn [{ json: { timestamp: new Date().toISOString(), workflow: wf.name || '', node: String(ex.lastNodeExecuted || 'unknown'), message: String((ex.error && ex.error.message) || 'Unknown error').slice(0, 300), execution: String(ex.id || '') } }];\n"
+      }
+    },
+    {
+      "name": "Log error alert",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        448,
+        700
+      ],
+      "parameters": {
+        "authentication": "serviceAccount",
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_LOG_SPREADSHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Errors"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "matchingColumns": [],
+          "schema": [],
+          "value": {}
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Google Service Account account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Daily 09:00": {
+      "main": [
+        [
+          {
+            "node": "Find contacts tagged f07_later",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find contacts tagged f07_later": {
+      "main": [
+        [
+          {
+            "node": "Pick contacts that are due",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pick contacts that are due": {
+      "main": [
+        [
+          {
+            "node": "Send follow-up email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send follow-up email": {
+      "main": [
+        [
+          {
+            "node": "Build follow-up calls",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Task: send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Task: send failed": {
+      "main": [
+        [
+          {
+            "node": "Stop: send failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build follow-up calls": {
+      "main": [
+        [
+          {
+            "node": "Apply action in GHL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply action in GHL": {
+      "main": [
+        [
+          {
+            "node": "Check GHL results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "On workflow error": {
+      "main": [
+        [
+          {
+            "node": "Format error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format error": {
+      "main": [
+        [
+          {
+            "node": "Log error alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

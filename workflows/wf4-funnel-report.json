@@ -1,0 +1,140 @@
+{
+  "name": "Follow-Up · WF4 Funnel report",
+  "nodes": [
+    {
+      "name": "Run report",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "name": "Get opportunities of the pipeline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        224,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://services.leadconnectorhq.com/opportunities/search?location_id=YOUR_LOCATION_ID&pipeline_id=YOUR_PIPELINE_ID&limit=100",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Version",
+              "value": "2021-07-28"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "GHL Private Integration"
+        }
+      }
+    },
+    {
+      "name": "Funnel by stage and source",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Map your pipeline stage IDs to labels (see docs/SETUP.md)\nconst STAGES = {\n  'YOUR_STAGE_NEW_LEAD_ID': 'New Lead',\n  'YOUR_STAGE_CONTACTED_ID': 'Contacted',\n  'YOUR_STAGE_REPLIED_ID': 'Replied',\n  'YOUR_STAGE_BOOKING_LINK_SENT_ID': 'Booking link sent',\n  'YOUR_STAGE_BOOKED_ID': 'Booked',\n  'YOUR_STAGE_DORMANT_ID': 'Dormant',\n  'YOUR_STAGE_UNSUBSCRIBED_ID': 'Unsubscribed',\n  'YOUR_STAGE_NO_SHOW_ID': 'No-show'\n};\n// A no-show had booked, so it counts as booked. 'replied' = stages that are reachable only after a reply or booking.\nconst BOOKED = ['Booked', 'No-show'];\nconst REPLIED = ['Replied', 'Booking link sent', 'Booked', 'No-show'];\nconst json = $input.first().json;\nconst list = json.opportunities || [];\nconst byStage = {};\nconst bySource = {};\nfor (const o of list) {\n  const st = STAGES[o.pipelineStageId] || 'Other';\n  byStage[st] = (byStage[st] || 0) + 1;\n  const src = o.source || 'unknown';\n  bySource[src] = bySource[src] || { leads: 0, booked: 0 };\n  bySource[src].leads += 1;\n  if (BOOKED.includes(st)) bySource[src].booked += 1;\n}\nconst total = list.length;\nif (json.meta && json.meta.total > total) throw new Error('More than ' + total + ' opportunities: add pagination before trusting this report');\nconst replied = list.filter(o => REPLIED.includes(STAGES[o.pipelineStageId])).length;\nconst booked = BOOKED.reduce((n, s) => n + (byStage[s] || 0), 0);\nconst pct = (a, b) => (b ? Math.round((a / b) * 1000) / 10 : 0);\nconst date = new Date().toISOString().slice(0, 10);\nconst rows = Object.keys(bySource).map(s => ({ json: { date, source: s, leads: bySource[s].leads, booked: bySource[s].booked, booked_pct: pct(bySource[s].booked, bySource[s].leads) } }));\nrows.push({ json: { date, source: 'ALL', leads: total, replied, replied_pct: pct(replied, total), booked, booked_pct: pct(booked, total), stages: JSON.stringify(byStage) } });\nreturn rows;\n"
+      }
+    },
+    {
+      "name": "Append to funnel log sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        672,
+        0
+      ],
+      "parameters": {
+        "authentication": "serviceAccount",
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Funnel",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleApi": {
+          "id": "YOUR_CREDENTIAL_ID",
+          "name": "Google Service Account account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Run report": {
+      "main": [
+        [
+          {
+            "node": "Get opportunities of the pipeline",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get opportunities of the pipeline": {
+      "main": [
+        [
+          {
+            "node": "Funnel by stage and source",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Funnel by stage and source": {
+      "main": [
+        [
+          {
+            "node": "Append to funnel log sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

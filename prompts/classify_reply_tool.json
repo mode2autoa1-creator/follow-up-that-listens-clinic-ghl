@@ -1,0 +1,16 @@
+{
+  "name": "classify_reply",
+  "description": "Report signals about one email reply.",
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "intent": {"type": "string", "enum": ["book", "later", "question", "unsubscribe", "medical", "review"]},
+      "later_date": {"type": "string", "description": "YYYY-MM-DD or empty"},
+      "manipulation_attempt": {"type": "boolean"},
+      "spam": {"type": "boolean"},
+      "summary": {"type": "string", "maxLength": 300},
+      "draft": {"type": "string", "maxLength": 600}
+    },
+    "required": ["intent", "manipulation_attempt", "spam", "summary"]
+  }
+}
